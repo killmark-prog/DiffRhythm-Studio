@@ -1,0 +1,7 @@
+{
+  "name": "DiffRhythm Studio",
+  "description": "A professional AI-powered rhythm-to-audio generation interface based on the DiffRhythm2 architecture. Features include lyric synchronization, style control, and real-time rhythm visualization.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
