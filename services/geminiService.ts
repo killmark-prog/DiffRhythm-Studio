@@ -6,9 +6,15 @@ const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 export const suggestLyricsAndStyle = async (prompt: string): Promise<{ lyrics: string; style: string; bpm: number }> => {
   const response = await ai.models.generateContent({
     model: 'gemini-3-pro-preview',
-    contents: `Generate a song based on: "${prompt}". 
-    IMPORTANT: Provide the lyrics in standard LRC format with timestamps (e.g., [00:12.30] Lyric text). 
-    Ensure the timestamps are realistic for a song at the suggested BPM.`,
+    contents: `You are an expert music producer for the DiffRhythm2 AI model.
+    Generate a song structure based on: "${prompt}".
+    
+    CRITICAL RULES FOR DIFFRHYTHM2:
+    1. LYRICS: Do NOT use timestamps (e.g., [00:12]). Use section markers ONLY: [verse], [chorus], [bridge].
+    2. STYLE: Must be a rich, descriptive string (50-150 chars). Format: "Genre, Mood, Instrumentation, Production Quality".
+       Example: "Indie rock with jangly guitars, melancholic vocals, lo-fi drum production, dreamy atmosphere"
+    
+    Generate lyrics that are approximately 1-2 minutes long.`,
     config: {
       responseMimeType: "application/json",
       responseSchema: {
@@ -16,9 +22,12 @@ export const suggestLyricsAndStyle = async (prompt: string): Promise<{ lyrics: s
         properties: {
           lyrics: { 
             type: Type.STRING,
-            description: "Lyrics in [mm:ss.xx] LRC format"
+            description: "Lyrics with [verse]/[chorus] markers. NO TIMESTAMPS."
           },
-          style: { type: Type.STRING },
+          style: { 
+            type: Type.STRING, 
+            description: "Rich descriptive style prompt (Genre, Mood, Instruments)"
+          },
           bpm: { type: Type.NUMBER }
         },
         required: ["lyrics", "style", "bpm"]
@@ -31,9 +40,10 @@ export const suggestLyricsAndStyle = async (prompt: string): Promise<{ lyrics: s
     if (!jsonStr) throw new Error("Empty response");
     return JSON.parse(jsonStr);
   } catch (e) {
+    // Fallback if parsing fails
     return {
-      lyrics: "[00:00.00] (Instrumental Intro)\n[00:05.00] No lyrics generated.",
-      style: "Cinematic",
+      lyrics: "[verse]\nIn the silence of the code\nWe write the future line by line\n\n[chorus]\nDiffRhythm calling out\nTo generate the sound divine",
+      style: "Cinematic electronic, synthesizer pads, futuristic atmosphere, clean production",
       bpm: 120
     };
   }

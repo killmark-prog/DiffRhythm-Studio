@@ -2,8 +2,14 @@
 export interface RhythmParams {
   bpm: number;
   timeSignature: string;
-  complexity: number;
-  syncopation: number;
+  complexity: number; // Visualization only
+}
+
+export interface AdvancedParams {
+  numInferenceSteps: number;
+  cfgStrength: number;
+  scheduler: 'midpoint' | 'euler' | 'rk4';
+  duration: number; // usually 95s or similar blocks
 }
 
 export interface GenerationParams {
@@ -11,6 +17,7 @@ export interface GenerationParams {
   style: string;
   prompt: string;
   rhythm: RhythmParams;
+  advanced: AdvancedParams;
 }
 
 export interface Track {
@@ -23,6 +30,10 @@ export interface Track {
   createdAt: Date;
   audioUrl?: string;
   waveform: number[];
+  metadata?: {
+    steps: number;
+    scheduler: string;
+  }
 }
 
 export enum GenerationStatus {

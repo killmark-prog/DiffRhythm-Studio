@@ -3,48 +3,111 @@ import React, { useState, useEffect } from 'react';
 import { 
   Music, 
   Settings2, 
-  Mic2, 
   Sparkles, 
-  Play, 
-  Pause,
   Square, 
   Wand2, 
   Plus, 
   History,
-  AlertCircle,
   Loader2,
   ChevronRight,
-  Wifi,
   WifiOff,
   Terminal,
   Copy,
   Check,
-  HelpCircle,
-  X
+  X,
+  Sliders,
+  Pause,
+  AlertTriangle
 } from 'lucide-react';
-import { RhythmParams, GenerationParams, Track, GenerationStatus } from './types';
+import { RhythmParams, GenerationParams, Track, GenerationStatus, AdvancedParams } from './types';
 import { suggestLyricsAndStyle } from './services/geminiService';
 import { generateAudioLocally, checkBackendStatus, getCliCommand } from './services/diffRhythmService';
 import RhythmGrid from './components/RhythmGrid';
 import AudioCard from './components/AudioCard';
 
 const INITIAL_RHYTHM: RhythmParams = {
-  bpm: 128,
+  bpm: 120,
   timeSignature: "4/4",
   complexity: 65,
-  syncopation: 40
+};
+
+const INITIAL_ADVANCED: AdvancedParams = {
+  numInferenceSteps: 64, // Good balance for speed
+  cfgStrength: 4.0,      // Recommended default
+  scheduler: 'midpoint', // CRITICAL for DiffRhythm2
+  duration: 95           // Default block length
 };
 
 const STYLE_PRESETS = [
-  "Lofi Hip Hop", "Synthwave", "Cinematic Orchestral", "Dark Techno", "Ambient", "J-Pop", "Jazz Hop"
+  "Lofi Hip Hop, chill beats, jazz samples, vinyl crackle", 
+  "Synthwave, retro 80s, analog synths, driving bass", 
+  "Cinematic Orchestral, epic strings, dramatic percussion", 
+  "Dark Techno, industrial drums, minimal melody, heavy bass", 
+  "Acoustic Folk, guitar, intimate vocals, warm production"
 ];
+
+const PYTHON_BRIDGE_CODE = `
+# Save as bridge.py
+import json, sys, torch, base64
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+from diffrhythm2.models import DiffusionTransformer, MusicVAE
+import soundfile as sf
+from io import BytesIO
+
+app = Flask(__name__)
+CORS(app)
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+print(f"Loading models on {device}...")
+model = DiffusionTransformer.from_pretrained("ASLP-lab/DiffRhythm2", device=device)
+vae = MusicVAE.from_pretrained("ASLP-lab/DiffRhythm2", device=device)
+
+@app.route('/status', methods=['GET'])
+def status(): return "OK", 200
+
+@app.route('/generate', methods=['POST'])
+def generate():
+    data = request.json
+    try:
+        print(f"Generating: {data.get('style_prompt')[:30]}...")
+        # Inference logic
+        lyrics_tok = model.tokenizer.encode(data['lyrics'])
+        style_tok = model.style_encoder.encode(data['style_prompt'])
+        
+        # Determine frames (48kHz, 5Hz VAE = 240 samples/frame)
+        max_frames = (data.get('duration', 95) * 48000) // 240
+        z0 = torch.randn(1, max_frames, model.latent_dim, device=device)
+        
+        latent = model.generate(
+            lyrics=lyrics_tok, style_prompt=style_tok, z_init=z0,
+            num_steps=data.get('num_inference_steps', 128),
+            cfg_strength=data.get('cfg_strength', 4.0),
+            scheduler=data.get('scheduler', 'midpoint')
+        )
+        audio = vae.decode(latent)
+        
+        # Convert to WAV
+        buf = BytesIO()
+        sf.write(buf, audio.cpu().numpy().squeeze(), 48000, format='WAV')
+        b64 = base64.b64encode(buf.getvalue()).decode('utf-8')
+        
+        return jsonify({"status": "success", "audio": b64, "duration_seconds": data.get('duration', 95)})
+    except Exception as e:
+        print(e)
+        return jsonify({"status": "error", "error": str(e)}), 500
+
+if __name__ == '__main__':
+    app.run(port=5000)
+`;
 
 const App: React.FC = () => {
   const [params, setParams] = useState<GenerationParams>({
     lyrics: "",
-    style: "Lofi Hip Hop",
+    style: "Lofi Hip Hop, chill beats, jazz samples",
     prompt: "",
-    rhythm: INITIAL_RHYTHM
+    rhythm: INITIAL_RHYTHM,
+    advanced: INITIAL_ADVANCED
   });
 
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -55,6 +118,7 @@ const App: React.FC = () => {
   const [showDebug, setShowDebug] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   useEffect(() => {
     const check = async () => {
@@ -89,7 +153,11 @@ const App: React.FC = () => {
         duration: result.duration,
         createdAt: new Date(),
         audioUrl: result.audioUrl,
-        waveform: Array.from({ length: 40 }, () => Math.random() * 90 + 10)
+        waveform: Array.from({ length: 40 }, () => Math.random() * 90 + 10),
+        metadata: {
+          steps: params.advanced.numInferenceSteps,
+          scheduler: params.advanced.scheduler
+        }
       };
       setTracks(prev => [newTrack, ...prev]);
       setStatus(GenerationStatus.SUCCESS);
@@ -114,12 +182,13 @@ const App: React.FC = () => {
       }));
       setStatus(GenerationStatus.IDLE);
     } catch (error) {
+      console.error(error);
       setStatus(GenerationStatus.ERROR);
     }
   };
 
-  const copyCommand = () => {
-    navigator.clipboard.writeText(getCliCommand(params));
+  const copyBridgeCode = () => {
+    navigator.clipboard.writeText(PYTHON_BRIDGE_CODE);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -129,29 +198,34 @@ const App: React.FC = () => {
       {/* Help Modal */}
       {showHelp && (
         <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-2xl w-full p-6 shadow-2xl relative max-h-[90vh] flex flex-col">
             <button onClick={() => setShowHelp(false)} className="absolute top-4 right-4 text-zinc-500 hover:text-white"><X size={20}/></button>
             <h3 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
               <Terminal size={20} className="text-emerald-500"/> 
-              Bridge Setup
+              Local Bridge Setup
             </h3>
             <p className="text-zinc-400 mb-4 text-sm leading-relaxed">
-              To use the "No-CLI" features, you need to run the bridge script in your 
-              <span className="font-mono bg-black/50 px-1.5 py-0.5 rounded text-emerald-400 mx-1">DiffRhythm2</span> folder.
+              DiffRhythm2 requires a local Python backend with GPU support.
             </p>
-            <div className="bg-black/50 rounded-lg p-4 border border-zinc-800 mb-6">
-              <p className="text-xs text-zinc-500 uppercase font-bold mb-2">1. Create bridge.py</p>
-              <code className="text-[10px] text-zinc-400 block font-mono">
-                (Paste the bridge code from the chat into bridge.py)
-              </code>
-              <p className="text-xs text-zinc-500 uppercase font-bold mt-4 mb-2">2. Run the bridge</p>
-              <code className="text-sm text-emerald-400 font-mono block bg-black p-2 rounded">
-                python bridge.py
-              </code>
+            <div className="bg-black/50 rounded-lg border border-zinc-800 flex-1 overflow-hidden flex flex-col min-h-0">
+              <div className="flex justify-between items-center px-4 py-2 border-b border-zinc-800 bg-zinc-900/50">
+                <span className="text-xs font-mono text-zinc-500">bridge.py</span>
+                <button onClick={copyBridgeCode} className="flex items-center gap-1.5 text-xs text-emerald-500 hover:text-emerald-400">
+                  {copied ? <Check size={12}/> : <Copy size={12}/>}
+                  {copied ? 'Copied' : 'Copy Code'}
+                </button>
+              </div>
+              <div className="overflow-y-auto p-4 custom-scrollbar">
+                <pre className="text-[10px] text-zinc-400 font-mono leading-relaxed whitespace-pre-wrap">
+                  {PYTHON_BRIDGE_CODE}
+                </pre>
+              </div>
             </div>
-            <button onClick={() => setShowHelp(false)} className="w-full bg-zinc-800 hover:bg-zinc-700 text-white font-medium py-3 rounded-xl transition-colors">
-              Got it
-            </button>
+            <div className="mt-6 flex justify-end">
+              <button onClick={() => setShowHelp(false)} className="bg-zinc-800 hover:bg-zinc-700 text-white font-medium px-6 py-2 rounded-xl transition-colors text-sm">
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -171,7 +245,7 @@ const App: React.FC = () => {
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-8 custom-scrollbar">
-          {/* Debug/Advanced Section (Hidden by default) */}
+          {/* Debug/Advanced Section */}
           {showDebug && (
             <section className="bg-black/40 rounded-xl p-4 border border-zinc-800 animate-in slide-in-from-top-4 fade-in">
               <div className="flex items-center gap-2 text-zinc-400 mb-3">
@@ -182,16 +256,10 @@ const App: React.FC = () => {
                  <code className="text-[10px] text-zinc-500 break-all block leading-tight font-mono">
                    {getCliCommand(params)}
                  </code>
-                 <button 
-                   onClick={copyCommand}
-                   className="absolute top-2 right-2 p-1.5 bg-zinc-800 rounded opacity-0 group-hover:opacity-100 transition-opacity hover:text-emerald-500"
-                 >
-                   {copied ? <Check size={12} /> : <Copy size={12} />}
-                 </button>
               </div>
               <div className="flex items-center gap-2">
                  <div className={`w-2 h-2 rounded-full ${isBackendOnline ? 'bg-emerald-500' : 'bg-red-500'}`}></div>
-                 <span className="text-xs text-zinc-400">Bridge Status: {isBackendOnline ? 'Online' : 'Offline'}</span>
+                 <span className="text-xs text-zinc-400">Bridge: {isBackendOnline ? 'Online' : 'Offline'}</span>
               </div>
             </section>
           )}
@@ -200,19 +268,19 @@ const App: React.FC = () => {
           <section>
             <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-3 flex items-center gap-2">
               <Sparkles size={14} className="text-emerald-500" />
-              Describe your idea
+              Idea to Song
             </label>
             <div className="relative">
               <textarea 
                 value={params.prompt}
                 onChange={(e) => setParams(p => ({ ...p, prompt: e.target.value }))}
-                placeholder="A cyberpunk chase scene in the rain, fast tempo..."
+                placeholder="A cyberpunk chase scene in the rain, fast tempo, heavy bass..."
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-4 text-sm focus:ring-1 focus:ring-emerald-500/50 outline-none min-h-[100px] transition-all resize-none placeholder:text-zinc-700"
               />
               <button 
                 onClick={handleAIDrive}
                 disabled={!params.prompt || status === GenerationStatus.GENERATING}
-                className="absolute bottom-3 right-3 p-2 bg-zinc-800/80 hover:bg-zinc-700 text-emerald-500 rounded-lg transition-colors backdrop-blur-sm"
+                className="absolute bottom-3 right-3 p-2 bg-zinc-800/80 hover:bg-zinc-700 text-emerald-500 rounded-lg transition-colors backdrop-blur-sm disabled:opacity-50"
                 title="Auto-fill lyrics & style"
               >
                 <Wand2 size={16} />
@@ -222,11 +290,16 @@ const App: React.FC = () => {
 
           {/* Lyrics */}
           <section>
-            <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-3">Lyrics (LRC Format)</label>
+            <div className="flex justify-between items-center mb-3">
+              <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider">Lyrics</label>
+              <span className="text-[10px] text-emerald-500/70 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                Use [verse] / [chorus]
+              </span>
+            </div>
             <textarea 
               value={params.lyrics}
               onChange={(e) => setParams(p => ({ ...p, lyrics: e.target.value }))}
-              placeholder="[00:00.00] (Instrumental intro)..."
+              placeholder="[verse]&#10;Write your lines here&#10;No timestamps needed..."
               className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-4 text-sm focus:ring-1 focus:ring-emerald-500/50 outline-none h-40 font-mono leading-relaxed resize-none text-zinc-300 placeholder:text-zinc-700 custom-scrollbar"
             />
           </section>
@@ -234,38 +307,121 @@ const App: React.FC = () => {
           {/* Style */}
           <section>
             <label className="block text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-3">Musical Style</label>
-            <input 
-              type="text"
+            <textarea 
               value={params.style}
               onChange={(e) => setParams(p => ({ ...p, style: e.target.value }))}
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:ring-1 focus:ring-emerald-500/50 outline-none mb-3 placeholder:text-zinc-700"
+              placeholder="Genre, Mood, Instrumentation..."
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:ring-1 focus:ring-emerald-500/50 outline-none mb-3 placeholder:text-zinc-700 min-h-[80px] resize-none"
             />
-            <div className="flex flex-wrap gap-2">
-              {STYLE_PRESETS.map(style => (
+            <div className="flex flex-col gap-2">
+              {STYLE_PRESETS.map((preset, i) => (
                 <button
-                  key={style}
-                  onClick={() => setParams(p => ({ ...p, style }))}
-                  className="px-2.5 py-1 rounded-full bg-zinc-800/50 hover:bg-zinc-800 border border-zinc-800 text-[10px] text-zinc-400 hover:text-emerald-400 transition-colors"
+                  key={i}
+                  onClick={() => setParams(p => ({ ...p, style: preset }))}
+                  className="text-left px-3 py-2 rounded-lg bg-zinc-800/30 hover:bg-zinc-800 border border-zinc-800/50 text-[10px] text-zinc-400 hover:text-zinc-200 transition-colors truncate"
                 >
-                  {style}
+                  {preset.split(',')[0]}
                 </button>
               ))}
             </div>
           </section>
 
-          {/* Tempo */}
-          <section>
-             <div className="flex justify-between items-center mb-3">
-               <label className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Tempo</label>
-               <span className="text-emerald-500 font-mono text-xs bg-emerald-500/10 px-2 py-0.5 rounded">{params.rhythm.bpm} BPM</span>
-             </div>
-             <input 
-                type="range" min="60" max="200"
-                value={params.rhythm.bpm}
-                onChange={(e) => setParams(p => ({ ...p, rhythm: { ...p.rhythm, bpm: parseInt(e.target.value) } }))}
-                className="w-full h-2 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
-              />
+          {/* Advanced Settings Accordion */}
+          <section className="border-t border-zinc-800/50 pt-4">
+            <button 
+              onClick={() => setShowAdvanced(!showAdvanced)}
+              className="flex items-center gap-2 text-xs font-semibold text-zinc-500 uppercase tracking-wider w-full hover:text-zinc-300 transition-colors mb-3"
+            >
+              <Sliders size={14} />
+              <span>Model Configuration</span>
+              <ChevronRight size={14} className={`ml-auto transition-transform ${showAdvanced ? 'rotate-90' : ''}`} />
+            </button>
+            
+            {showAdvanced && (
+              <div className="space-y-5 animate-in slide-in-from-top-2 fade-in duration-200">
+                
+                {/* Steps */}
+                <div>
+                   <div className="flex justify-between items-center mb-2">
+                     <label className="text-xs text-zinc-400">Inference Steps</label>
+                     <span className="text-emerald-500 font-mono text-xs">{params.advanced.numInferenceSteps}</span>
+                   </div>
+                   <input 
+                      type="range" min="32" max="256" step="16"
+                      value={params.advanced.numInferenceSteps}
+                      onChange={(e) => setParams(p => ({ ...p, advanced: { ...p.advanced, numInferenceSteps: parseInt(e.target.value) } }))}
+                      className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                    />
+                    <p className="text-[10px] text-zinc-600 mt-1">Higher = better quality, slower speed.</p>
+                </div>
+
+                {/* CFG */}
+                <div>
+                   <div className="flex justify-between items-center mb-2">
+                     <label className="text-xs text-zinc-400">Guidance Scale (CFG)</label>
+                     <span className="text-emerald-500 font-mono text-xs">{params.advanced.cfgStrength.toFixed(1)}</span>
+                   </div>
+                   <input 
+                      type="range" min="1" max="7.5" step="0.1"
+                      value={params.advanced.cfgStrength}
+                      onChange={(e) => setParams(p => ({ ...p, advanced: { ...p.advanced, cfgStrength: parseFloat(e.target.value) } }))}
+                      className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                    />
+                     <p className="text-[10px] text-zinc-600 mt-1">Adherence to style prompt.</p>
+                </div>
+
+                {/* Scheduler */}
+                <div>
+                   <label className="text-xs text-zinc-400 block mb-2">Scheduler</label>
+                   <div className="grid grid-cols-3 gap-2">
+                     {['midpoint', 'euler', 'rk4'].map(s => (
+                       <button
+                        key={s}
+                        onClick={() => setParams(p => ({ ...p, advanced: { ...p.advanced, scheduler: s as any } }))}
+                        className={`text-[10px] py-1.5 rounded border capitalize ${
+                          params.advanced.scheduler === s 
+                            ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' 
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:border-zinc-700'
+                        }`}
+                       >
+                         {s}
+                       </button>
+                     ))}
+                   </div>
+                   {params.advanced.scheduler === 'euler' && (
+                     <div className="flex items-center gap-1.5 mt-2 text-[10px] text-yellow-500/80">
+                       <AlertTriangle size={10} />
+                       <span>Euler may cause distortion</span>
+                     </div>
+                   )}
+                </div>
+
+                 {/* Duration */}
+                <div>
+                   <div className="flex justify-between items-center mb-2">
+                     <label className="text-xs text-zinc-400">Target Duration</label>
+                     <span className="text-emerald-500 font-mono text-xs">{params.advanced.duration}s</span>
+                   </div>
+                   <div className="grid grid-cols-2 gap-2">
+                      <button 
+                        onClick={() => setParams(p => ({...p, advanced: {...p.advanced, duration: 95}}))}
+                        className={`text-xs py-2 rounded-lg border ${params.advanced.duration === 95 ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-zinc-800 border-zinc-700 text-zinc-400'}`}
+                      >
+                        Short (1:35)
+                      </button>
+                      <button 
+                        onClick={() => setParams(p => ({...p, advanced: {...p.advanced, duration: 285}}))}
+                        className={`text-xs py-2 rounded-lg border ${params.advanced.duration === 285 ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-zinc-800 border-zinc-700 text-zinc-400'}`}
+                      >
+                        Long (4:45)
+                      </button>
+                   </div>
+                </div>
+
+              </div>
+            )}
           </section>
+
         </div>
 
         <div className="p-6 bg-black/40 border-t border-zinc-800 shrink-0 backdrop-blur-md">
@@ -281,10 +437,10 @@ const App: React.FC = () => {
             {status === GenerationStatus.GENERATING ? (
               <>
                 <Loader2 className="animate-spin" size={20} />
-                <span>Creating masterpiece...</span>
+                <span>Generating...</span>
               </>
             ) : status === GenerationStatus.ERROR ? (
-              <span>Generation Failed</span>
+              <span>Error - Check Bridge</span>
             ) : (
               <>
                 <Plus size={20} />
@@ -298,13 +454,13 @@ const App: React.FC = () => {
       <main className="flex-1 flex flex-col relative overflow-hidden bg-gradient-to-br from-[#0a0a0a] to-black">
         {/* Connection Warning Banner */}
         {isBackendOnline === false && (
-          <div className="bg-red-500/10 border-b border-red-500/20 px-4 py-2 flex justify-between items-center animate-in slide-in-from-top">
+          <div className="bg-red-500/10 border-b border-red-500/20 px-4 py-2 flex justify-between items-center animate-in slide-in-from-top z-50">
             <div className="flex items-center gap-2 text-red-400 text-xs font-medium">
               <WifiOff size={14} />
-              <span>Local Bridge Disconnected. DiffRhythm2 cannot generate audio.</span>
+              <span>Local Bridge Disconnected.</span>
             </div>
             <button onClick={() => setShowHelp(true)} className="text-xs text-red-400 hover:text-red-300 underline underline-offset-2">
-              How to fix?
+              Setup Guide
             </button>
           </div>
         )}
@@ -375,9 +531,16 @@ const App: React.FC = () => {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="font-bold text-sm truncate pr-4">{tracks.find(t => t.id === activeTrackId)?.title}</p>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <p className="text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Now Playing</p>
+                <div className="flex items-center gap-4 mt-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <p className="text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Now Playing</p>
+                  </div>
+                  {tracks.find(t => t.id === activeTrackId)?.metadata && (
+                    <span className="text-[10px] text-zinc-600 font-mono">
+                      Steps: {tracks.find(t => t.id === activeTrackId)?.metadata?.steps}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="h-8 w-px bg-zinc-800"></div>
